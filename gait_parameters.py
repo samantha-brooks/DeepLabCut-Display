@@ -46,8 +46,8 @@ class ParameterInputDialog(QDialog):
 
         self.gait_parameters = ["Head Length", "Neck Length", "Right Hind Cannon Length", "Right Fore Cannon Length", 
                                 "Right Hind Croup to Hoof Length", "Right Fore Withers to Hoof Length", 
-                                "Hind Limb Swing Angle", "Fore Limb Swing Angle", "Fore Fetlock Angle", "Hind Fetlock Angle", 
-                                "Back Angle", "Speed", "Stride Length", "Duty Factor"]
+                                "Hind Limb Swing Angle", "Fore Limb Swing Angle", "Fore Fetlock Angle", "Hind Fetlock Angle",
+                                "Back Angle", "Speed", "Stride Duration", "Duty Factor"]
 
         self.parameter_inputs = {}
         self.summ_stats_checkbox = None
@@ -55,6 +55,7 @@ class ParameterInputDialog(QDialog):
         self.confirmed_landmarks = {}
         self.summ_stats = []
         self.queried_gait_parameters = []
+        self.stride_keypoint = "Right Hind Hoof"
 
         layout = QHBoxLayout()
         self.setLayout(layout)
@@ -103,6 +104,15 @@ class ParameterInputDialog(QDialog):
 
         layout.addLayout(summ_stats_layout)
 
+        # Stride keypoint selector
+        stride_layout = QHBoxLayout()
+        stride_layout.addWidget(QLabel("Stride / Duty Factor Keypoint:"))
+        self.stride_keypoint_combo = QComboBox()
+        self.stride_keypoint_combo.addItems(["Unselected"] + self.landmarks)
+        self.stride_keypoint_combo.setCurrentText("Right Hind Hoof")
+        stride_layout.addWidget(self.stride_keypoint_combo)
+        layout.addLayout(stride_layout)
+
         calculate_button = QPushButton("Calculate")
         calculate_button.clicked.connect(self.calculate_button_clicked)
         layout.addWidget(calculate_button)
@@ -116,6 +126,7 @@ class ParameterInputDialog(QDialog):
             self.queried_gait_parameters = [item.text() for item in self.gait_parameters_checklist.selectedItems()]
 
             self.summ_stats = self.summ_stats_checkbox.isChecked()
+            self.stride_keypoint = self.stride_keypoint_combo.currentText()
 
             logging.info(self.queried_gait_parameters)
             logging.info(self.confirmed_landmarks)
@@ -140,7 +151,7 @@ class ParameterInputDialog(QDialog):
         if "Right Hind Croup to Hoof Length" in self.queried_gait_parameters:
             calc_frame['Right Hind Croup to Hoof Length'] = self.vectorized_distance("Croup", "Right Hind Hoof")
         if "Right Fore Withers to Hoof Length" in self.queried_gait_parameters:
-            calc_frame['Fore Limb Length'] = self.vectorized_distance("Withers", "Right Front Hoof")
+            calc_frame['Right Fore Withers to Hoof Length'] = self.vectorized_distance("Withers", "Right Front Hoof")
         if "Neck Length" in self.queried_gait_parameters:
             calc_frame['Neck Length'] = self.vectorized_distance("Poll", "Withers")
 
@@ -151,9 +162,9 @@ class ParameterInputDialog(QDialog):
             calc_frame['Fore Fetlock Angle'] = self.vectorized_angle("Right Front Fetlock", "Right Front Hoof", "Right Knee")
         if "Back Angle" in self.queried_gait_parameters:
             calc_frame['Back Angle'] = self.vectorized_angle("Mid Back", "Croup", "Withers")
-        if "Hind Limb Angle" in self.queried_gait_parameters:
+        if "Hind Limb Swing Angle" in self.queried_gait_parameters:
             calc_frame['Hind Limb Swing Angle'] = self.vectorized_angle("Croup", "Right Hind Hoof", "Croup", isForeHindLimbAngle=True) # pass the vertex in again with flag to create a vertical vector
-        if "Fore Limb Angle" in self.queried_gait_parameters:
+        if "Fore Limb Swing Angle" in self.queried_gait_parameters:
             calc_frame['Fore Limb Swing Angle'] = self.vectorized_angle("Withers", "Right Front Hoof", "Withers", isForeHindLimbAngle=True)
         
         #SPEED
@@ -161,11 +172,11 @@ class ParameterInputDialog(QDialog):
             calc_frame["Speed"] = self.speed("Withers")
         
         #STRIDE LENGTH
-        if "Stride Length" in self.queried_gait_parameters or "Duty Factor" in self.queried_gait_parameters:
+        if "Stride Duration" in self.queried_gait_parameters or "Duty Factor" in self.queried_gait_parameters:
 
-            strides, stride_lengths, dutyfactor = self.stride_length_duty_factor("Right Hock")
+            strides, stride_durations, dutyfactor = self.stride_length_duty_factor(self.stride_keypoint)
 
-            data = {"Stride Start" : strides[0], "Stride End" : strides[1], "Stride Length" : stride_lengths, "Duty Factor" : dutyfactor}
+            data = {"Stride Start" : strides[0], "Stride End" : strides[1], "Stride Duration (frames)" : stride_durations, "Duty Factor" : dutyfactor}
             stride_df = pd.DataFrame(data)
             save_path, _ = QFileDialog.getSaveFileName(self, "Save Strides to File", '', '*.csv')
             stride_df.to_csv(save_path)
@@ -228,7 +239,7 @@ class ParameterInputDialog(QDialog):
 
         return np.vectorize(np.linalg.norm, signature='(n)->()')(np.array([horizontal, vertical]).T) #use the pythagorean theorem on both components
     
-    def stride_length_duty_factor(self, hock: str):
+    def stride_length_duty_factor(self, keypoint: str):
         # Design parameters
         filter_order = 8
         cutoff_frequency = 0.05  # Half power frequency in MATLAB
@@ -240,8 +251,7 @@ class ParameterInputDialog(QDialog):
         # Design Butterworth lowpass filter coefficients
         b, a = butter(filter_order, cutoff_frequency_python, btype='low', analog=False)
 
-        #filter the right hock x component
-        filtered_data = filtfilt(b, a, self.data[self.confirmed_landmarks[hock] + '_x'])
+        filtered_data = filtfilt(b, a, self.data[self.confirmed_landmarks[keypoint] + '_x'])
 
         #take the gradient of the filtered data
         hockx_gradient = np.gradient(filtered_data)
@@ -257,22 +267,18 @@ class ParameterInputDialog(QDialog):
         # Find locations where values rise from below threshold to above
         toeoffs = np.where((hockx_gradient[:-1] < threshold) & (hockx_gradient[1:] >= threshold))[0]
 
-        # Check if any crossings are found
+        # Check if any crossings are found — confirm each toe-off is sustained 10 frames later
+        ten_above = []
         if toeoffs.size > 0:
-            rise_count_threshold = 10
-            # Find locations where values rise above the threshold for the tenth time past the intersection
-            ten_above = []
             for toeoff in toeoffs:
-                if hockx_gradient[toeoff+10] and hockx_gradient[toeoff+10] > threshold:
-                    ten_above.append(toeoff+10)
-        
+                if toeoff + 10 < len(hockx_gradient) and hockx_gradient[toeoff + 10] > threshold:
+                    ten_above.append(toeoff + 10)
         if ten_above:
-            toeoffs = ten_above
+            toeoffs = np.array(ten_above)
 
         strides = [footstrikes[:-1], footstrikes[1:]]
-        
-        #stride length as distance between start and end of stride
-        stride_lengths = strides[1] - strides[0]
+
+        stride_durations = strides[1] - strides[0]
 
         #remove an extra toeoff if one exists before a strike
         if toeoffs[0] < footstrikes[0]:
@@ -284,12 +290,12 @@ class ParameterInputDialog(QDialog):
             stridestart = strides[j][0]
             strideend = strides[j][1]
 
-            strideToeOff = toeoff[toeoff > stridestart]
+            strideToeOff = toeoffs[toeoffs > stridestart]
 
             # Temporal
             timestance = toeoffs[j] - stridestart
             dutyfactor[j] = timestance / (strideend - stridestart)
-        return strides, stride_lengths, dutyfactor
+        return strides, stride_durations, dutyfactor
         
     
 #Testing script for widget
