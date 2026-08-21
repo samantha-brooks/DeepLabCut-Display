@@ -1,7 +1,8 @@
-from PyQt5.QtWidgets import QDialog, QFileDialog, QLabel, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton, QCheckBox, QListWidget, QApplication
+from PyQt5.QtWidgets import (QDialog, QFileDialog, QLabel, QVBoxLayout, QHBoxLayout,
+                              QComboBox, QPushButton, QCheckBox, QApplication, QScrollArea,
+                              QWidget, QLineEdit, QGroupBox)
 import pandas as pd
 import numpy as np
-from scipy.signal import butter, filtfilt, find_peaks
 import logging
 
 logging.basicConfig(
@@ -10,301 +11,284 @@ logging.basicConfig(
     format='%(asctime)s %(levelname)s:%(message)s'
 )
 
-def angle(vertex, point1, point2):
-    vertex = np.array(vertex)
-    point1 = np.array(point1)
-    point2 = np.array(point2)
 
-    vector1 = point1 - vertex
-    vector2 = point2 - vertex
-    angle = np.arctan2(np.linalg.det([vector1, vector2]), np.dot(vector1, vector2))
-    angle = np.degrees(angle)
-    return angle
+def _extract_keypoints(df: pd.DataFrame) -> list:
+    """Return sorted unique keypoint names by stripping _x / _y / _likelihood suffixes."""
+    keypoints = set()
+    for col in df.columns:
+        for suffix in ('_x', '_y', '_likelihood'):
+            if col.endswith(suffix):
+                keypoints.add(col[:-len(suffix)])
+                break
+    return sorted(keypoints)
 
-def distance(point1, point2):
-    point1 = np.array(point1)
-    point2 = np.array(point2)
-    return np.linalg.norm(point2 - point1)
 
-def velocity(ds: pd.Series) -> pd.Series:  
-    values = ds.to_numpy()
-    gradient = np.gradient(values)
-    return pd.Series(gradient)
+def interior_angle(vertex, point1, point2) -> float:
+    """
+    Interior angle (0–180°) at vertex between rays to point1 and point2.
+    Uses arccos(dot / |v1||v2|) — rotation-invariant, always positive.
+    """
+    vertex = np.array(vertex, dtype=float)
+    v1 = np.array(point1, dtype=float) - vertex
+    v2 = np.array(point2, dtype=float) - vertex
+    n1 = np.linalg.norm(v1)
+    n2 = np.linalg.norm(v2)
+    if n1 == 0 or n2 == 0:
+        return np.nan
+    cos_theta = np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0)
+    return np.degrees(np.arccos(cos_theta))
+
+
+def distance(point1, point2) -> float:
+    return np.linalg.norm(np.array(point2, dtype=float) - np.array(point1, dtype=float))
+
+
+# ── Row widgets ────────────────────────────────────────────────────────────────
+
+class DistanceRow(QWidget):
+    def __init__(self, keypoints: list, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("Label (optional)")
+        self.name_edit.setFixedWidth(140)
+        layout.addWidget(self.name_edit)
+
+        self.kp1 = QComboBox(); self.kp1.addItems(keypoints)
+        self.kp2 = QComboBox(); self.kp2.addItems(keypoints)
+        if len(keypoints) > 1:
+            self.kp2.setCurrentIndex(1)
+        layout.addWidget(self.kp1)
+        layout.addWidget(QLabel("→"))
+        layout.addWidget(self.kp2)
+
+        remove_btn = QPushButton("✕")
+        remove_btn.setFixedWidth(28)
+        remove_btn.clicked.connect(self._remove)
+        layout.addWidget(remove_btn)
+
+    def _remove(self):
+        self.setParent(None)
+        self.deleteLater()
+
+    def spec(self):
+        label = self.name_edit.text().strip() or f"{self.kp1.currentText()} → {self.kp2.currentText()}"
+        return label, self.kp1.currentText(), self.kp2.currentText()
+
+
+class AngleRow(QWidget):
+    def __init__(self, keypoints: list, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("Label (optional)")
+        self.name_edit.setFixedWidth(140)
+        layout.addWidget(self.name_edit)
+
+        self.vertex = QComboBox(); self.vertex.addItems(keypoints)
+        self.pt1    = QComboBox(); self.pt1.addItems(keypoints)
+        self.pt2    = QComboBox(); self.pt2.addItems(keypoints)
+        if len(keypoints) > 1:
+            self.pt1.setCurrentIndex(1)
+        if len(keypoints) > 2:
+            self.pt2.setCurrentIndex(2)
+
+        layout.addWidget(QLabel("Vertex:"));  layout.addWidget(self.vertex)
+        layout.addWidget(QLabel("Pt 1:"));    layout.addWidget(self.pt1)
+        layout.addWidget(QLabel("Pt 2:"));    layout.addWidget(self.pt2)
+
+        remove_btn = QPushButton("✕")
+        remove_btn.setFixedWidth(28)
+        remove_btn.clicked.connect(self._remove)
+        layout.addWidget(remove_btn)
+
+    def _remove(self):
+        self.setParent(None)
+        self.deleteLater()
+
+    def spec(self):
+        v, p1, p2 = self.vertex.currentText(), self.pt1.currentText(), self.pt2.currentText()
+        label = self.name_edit.text().strip() or f"Angle {v}–{p1}–{p2}"
+        return label, v, p1, p2
+
+
+# ── Main dialog ────────────────────────────────────────────────────────────────
 
 class ParameterInputDialog(QDialog):
-    def __init__(self, items, data_frame: pd.DataFrame, parent=None):
+    def __init__(self, items: list, data_frame: pd.DataFrame, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Calculate Gait Parameters")
-
-        self.items = items
         self.data = data_frame
+        self.keypoints = _extract_keypoints(data_frame)
+        if not self.keypoints:
+            self.keypoints = items  # fallback to raw column list
 
-        self.landmarks = ["Nostril", "Poll", "Withers", "Shoulder", "Elbow", "Mid Back", "Croup", "Hip", 
-                          "Stifle", "Dock", "Left Front Hoof", "Left Hind Hoof", "Left Hock", "Left Front Fetlock",
-                            "Left Hind Fetlock", "Left Knee", "Right Front Hoof", "Right Hind Hoof", "Right Hock",
-                            "Right Front Fetlock", "Right Hind Fetlock", "Right Knee"]
+        outer = QVBoxLayout(self)
 
-        self.gait_parameters = ["Head Length", "Neck Length", "Right Hind Cannon Length", "Right Fore Cannon Length", 
-                                "Right Hind Croup to Hoof Length", "Right Fore Withers to Hoof Length", 
-                                "Hind Limb Swing Angle", "Fore Limb Swing Angle", "Fore Fetlock Angle", "Hind Fetlock Angle",
-                                "Back Angle", "Speed", "Stride Duration", "Duty Factor"]
+        # ── Distances ──────────────────────────────────────────────────────────
+        dist_group = QGroupBox("Distances")
+        dist_vbox = QVBoxLayout(dist_group)
 
-        self.parameter_inputs = {}
-        self.summ_stats_checkbox = None
+        self.dist_scroll_content = QWidget()
+        self.dist_rows_layout = QVBoxLayout(self.dist_scroll_content)
+        self.dist_rows_layout.setSpacing(4)
 
-        self.confirmed_landmarks = {}
-        self.summ_stats = []
-        self.queried_gait_parameters = []
-        self.stride_keypoint = "Right Hind Hoof"
+        scroll_d = QScrollArea(); scroll_d.setWidgetResizable(True)
+        scroll_d.setWidget(self.dist_scroll_content)
+        scroll_d.setMinimumHeight(120)
+        dist_vbox.addWidget(scroll_d)
 
-        layout = QHBoxLayout()
-        self.setLayout(layout)
+        add_dist_btn = QPushButton("+ Add Distance")
+        add_dist_btn.clicked.connect(self._add_distance_row)
+        dist_vbox.addWidget(add_dist_btn)
+        outer.addWidget(dist_group)
 
-        landmarks_layout = QVBoxLayout()
-        landmarks_layout.addWidget(QLabel("Confirm Landmark Points"))
-        # Create the sub label inputs
-        for landmark in self.landmarks:
-            landmark_layout = QHBoxLayout()
+        # ── Angles ─────────────────────────────────────────────────────────────
+        angle_group = QGroupBox("Angles  (interior angle 0–180° at Vertex)")
+        angle_vbox = QVBoxLayout(angle_group)
 
-            label = QLabel(landmark)
-            landmark_layout.addWidget(label)
+        self.angle_scroll_content = QWidget()
+        self.angle_rows_layout = QVBoxLayout(self.angle_scroll_content)
+        self.angle_rows_layout.setSpacing(4)
 
-            combobox = QComboBox()
-            combobox.addItems(["Unselected"])
-            combobox.addItems(self.items)
-            
-            self.parameter_inputs[landmark] = combobox
-            landmark_layout.addWidget(combobox)
+        scroll_a = QScrollArea(); scroll_a.setWidgetResizable(True)
+        scroll_a.setWidget(self.angle_scroll_content)
+        scroll_a.setMinimumHeight(120)
+        angle_vbox.addWidget(scroll_a)
 
-            landmarks_layout.addLayout(landmark_layout)
-        layout.addLayout(landmarks_layout)
+        add_angle_btn = QPushButton("+ Add Angle")
+        add_angle_btn.clicked.connect(self._add_angle_row)
+        angle_vbox.addWidget(add_angle_btn)
+        outer.addWidget(angle_group)
 
-        gait_params_layout = QVBoxLayout()
-        # Gait Parameters label
-        gait_parameters_label = QLabel("Choose Gait Parameters")
-        gait_params_layout.addWidget(gait_parameters_label)
+        # ── Speed ──────────────────────────────────────────────────────────────
+        speed_group = QGroupBox("Speed")
+        speed_hbox = QHBoxLayout(speed_group)
+        self.speed_check = QCheckBox("Include speed (pixels/frame)")
+        speed_hbox.addWidget(self.speed_check)
+        speed_hbox.addWidget(QLabel("Keypoint:"))
+        self.speed_kp = QComboBox(); self.speed_kp.addItems(self.keypoints)
+        speed_hbox.addWidget(self.speed_kp)
+        speed_hbox.addStretch()
+        outer.addWidget(speed_group)
 
-        # Gait Parameters checklist
-        self.gait_parameters_checklist = QListWidget()
-        self.gait_parameters_checklist.setSelectionMode(QListWidget.MultiSelection)
-        self.gait_parameters_checklist.addItems(self.gait_parameters)
-        gait_params_layout.addWidget(self.gait_parameters_checklist)
+        # ── Summary stats ──────────────────────────────────────────────────────
+        stats_hbox = QHBoxLayout()
+        self.summ_stats_checkbox = QCheckBox("Include summary statistics  (min, max, mean, SD)")
+        stats_hbox.addWidget(self.summ_stats_checkbox)
+        outer.addLayout(stats_hbox)
 
-        layout.addLayout(gait_params_layout)
+        # ── Calculate ──────────────────────────────────────────────────────────
+        calc_btn = QPushButton("Calculate")
+        calc_btn.clicked.connect(self._calculate)
+        outer.addWidget(calc_btn)
 
-        # Summary Statistics checkbox
-        summ_stats_layout = QHBoxLayout()
-        summ_stats_checkbox = QCheckBox()
-        self.summ_stats_checkbox = summ_stats_checkbox
+        self.resize(820, 600)
 
-        summ_stats_layout.addWidget(summ_stats_checkbox)
-        
-        summ_stats_label = QLabel("Include Summary Statistics? (Minimum, Maximum, Mean, Standard Deviation)")
-        summ_stats_layout.addWidget(summ_stats_label)
+    # ── Row management ─────────────────────────────────────────────────────────
 
-        layout.addLayout(summ_stats_layout)
+    def _add_distance_row(self):
+        row = DistanceRow(self.keypoints, self.dist_scroll_content)
+        self.dist_rows_layout.addWidget(row)
 
-        # Stride keypoint selector
-        stride_layout = QHBoxLayout()
-        stride_layout.addWidget(QLabel("Stride / Duty Factor Keypoint:"))
-        self.stride_keypoint_combo = QComboBox()
-        self.stride_keypoint_combo.addItems(["Unselected"] + self.landmarks)
-        self.stride_keypoint_combo.setCurrentText("Right Hind Hoof")
-        stride_layout.addWidget(self.stride_keypoint_combo)
-        layout.addLayout(stride_layout)
+    def _add_angle_row(self):
+        row = AngleRow(self.keypoints, self.angle_scroll_content)
+        self.angle_rows_layout.addWidget(row)
 
-        calculate_button = QPushButton("Calculate")
-        calculate_button.clicked.connect(self.calculate_button_clicked)
-        layout.addWidget(calculate_button)
+    def _distance_rows(self):
+        return [self.dist_rows_layout.itemAt(i).widget()
+                for i in range(self.dist_rows_layout.count())
+                if isinstance(self.dist_rows_layout.itemAt(i).widget(), DistanceRow)]
 
-    def calculate_button_clicked(self):
+    def _angle_rows(self):
+        return [self.angle_rows_layout.itemAt(i).widget()
+                for i in range(self.angle_rows_layout.count())
+                if isinstance(self.angle_rows_layout.itemAt(i).widget(), AngleRow)]
+
+    # ── Calculation ────────────────────────────────────────────────────────────
+
+    def _calculate(self):
         try:
-            for landmark, combobox in self.parameter_inputs.items():
-                selected_item = combobox.currentText()
-                self.confirmed_landmarks[landmark] = selected_item
+            results = {}
 
-            self.queried_gait_parameters = [item.text() for item in self.gait_parameters_checklist.selectedItems()]
+            for row in self._distance_rows():
+                label, kp1, kp2 = row.spec()
+                results[label] = self._vectorized_distance(kp1, kp2)
 
-            self.summ_stats = self.summ_stats_checkbox.isChecked()
-            self.stride_keypoint = self.stride_keypoint_combo.currentText()
+            for row in self._angle_rows():
+                label, vertex, pt1, pt2 = row.spec()
+                results[label] = self._vectorized_angle(vertex, pt1, pt2)
 
-            logging.info(self.queried_gait_parameters)
-            logging.info(self.confirmed_landmarks)
-            logging.info(self.summ_stats)
+            if self.speed_check.isChecked():
+                kp = self.speed_kp.currentText()
+                results[f"Speed ({kp})"] = self._speed(kp)
 
-            self.perform_calculations()
+            if not results:
+                logging.warning("No metrics selected — nothing to calculate.")
+                return
+
+            calc_frame = pd.DataFrame(results, index=self.data.index)
+
+            if self.summ_stats_checkbox.isChecked():
+                stats = calc_frame.agg(['min', 'max', 'std', 'mean'])
+                stats.index = ['Minimum', 'Maximum', 'Standard Deviation', 'Mean']
+                calc_frame = pd.concat([stats, calc_frame])
+
+            save_path, _ = QFileDialog.getSaveFileName(self, "Save Gait Parameters", '', '*.csv')
+            if save_path:
+                calc_frame.to_csv(save_path)
+                logging.info(f"Saved gait parameters to {save_path}")
 
             self.accept()
-        except Exception as e:
-            logging.exception("Unhandled exception occurred")
+        except Exception:
+            logging.exception("Error during gait parameter calculation")
 
-    def perform_calculations(self):
-        calc_frame = pd.DataFrame(columns=self.queried_gait_parameters, index=self.data.index)
+    # ── Vectorized helpers ─────────────────────────────────────────────────────
 
-        #DISTANCES
-        if "Right Hind Cannon Length" in self.queried_gait_parameters:
-            calc_frame['Right Hind Cannon Length'] = self.vectorized_distance(column1="Right Hock", column2= "Right Hind Fetlock")
-        if "Right Fore Cannon Length" in self.queried_gait_parameters:
-            calc_frame['Right Fore Cannon Length'] = self.vectorized_distance("Right Knee", "Right Front Fetlock")
-        if "Head Length" in self.queried_gait_parameters:
-            calc_frame['Head Length'] = self.vectorized_distance("Poll", "Nostril")
-        if "Right Hind Croup to Hoof Length" in self.queried_gait_parameters:
-            calc_frame['Right Hind Croup to Hoof Length'] = self.vectorized_distance("Croup", "Right Hind Hoof")
-        if "Right Fore Withers to Hoof Length" in self.queried_gait_parameters:
-            calc_frame['Right Fore Withers to Hoof Length'] = self.vectorized_distance("Withers", "Right Front Hoof")
-        if "Neck Length" in self.queried_gait_parameters:
-            calc_frame['Neck Length'] = self.vectorized_distance("Poll", "Withers")
+    def _xy(self, keypoint: str):
+        return self.data[keypoint + '_x'].to_numpy(), self.data[keypoint + '_y'].to_numpy()
 
-        #ANGLES
-        if "Hind Fetlock Angle" in self.queried_gait_parameters:
-            calc_frame['Hind Fetlock Angle'] = self.vectorized_angle("Right Hind Fetlock", "Right Hind Hoof", "Right Hock")
-        if "Fore Fetlock Angle" in self.queried_gait_parameters:
-            calc_frame['Fore Fetlock Angle'] = self.vectorized_angle("Right Front Fetlock", "Right Front Hoof", "Right Knee")
-        if "Back Angle" in self.queried_gait_parameters:
-            calc_frame['Back Angle'] = self.vectorized_angle("Mid Back", "Croup", "Withers")
-        if "Hind Limb Swing Angle" in self.queried_gait_parameters:
-            calc_frame['Hind Limb Swing Angle'] = self.vectorized_angle("Croup", "Right Hind Hoof", "Croup", isForeHindLimbAngle=True) # pass the vertex in again with flag to create a vertical vector
-        if "Fore Limb Swing Angle" in self.queried_gait_parameters:
-            calc_frame['Fore Limb Swing Angle'] = self.vectorized_angle("Withers", "Right Front Hoof", "Withers", isForeHindLimbAngle=True)
-        
-        #SPEED
-        if "Speed" in self.queried_gait_parameters:
-            calc_frame["Speed"] = self.speed("Withers")
-        
-        #STRIDE LENGTH
-        if "Stride Duration" in self.queried_gait_parameters or "Duty Factor" in self.queried_gait_parameters:
+    def _vectorized_distance(self, kp1: str, kp2: str) -> np.ndarray:
+        x1, y1 = self._xy(kp1)
+        x2, y2 = self._xy(kp2)
+        return np.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
 
-            strides, stride_durations, dutyfactor = self.stride_length_duty_factor(self.stride_keypoint)
+    def _vectorized_angle(self, vertex: str, pt1: str, pt2: str) -> np.ndarray:
+        vx, vy   = self._xy(vertex)
+        p1x, p1y = self._xy(pt1)
+        p2x, p2y = self._xy(pt2)
 
-            data = {"Stride Start" : strides[0], "Stride End" : strides[1], "Stride Duration (frames)" : stride_durations, "Duty Factor" : dutyfactor}
-            stride_df = pd.DataFrame(data)
-            save_path, _ = QFileDialog.getSaveFileName(self, "Save Strides to File", '', '*.csv')
-            stride_df.to_csv(save_path)
+        v1x, v1y = p1x - vx, p1y - vy
+        v2x, v2y = p2x - vx, p2y - vy
 
-        #SUMMARY STATISTICS
-        if self.summ_stats:
-            # Calculate the statistics (min, max, std, mean) for all columns
-            statistics = calc_frame.agg(['min', 'max', 'std', 'mean'])
+        dot  = v1x * v2x + v1y * v2y
+        n1   = np.sqrt(v1x ** 2 + v1y ** 2)
+        n2   = np.sqrt(v2x ** 2 + v2y ** 2)
 
-            # Rename the index to the names of the statistics
-            statistics.index = ['Minimum', 'Maximum', 'Standard Deviation', 'Mean']
+        with np.errstate(invalid='ignore', divide='ignore'):
+            cos_theta = np.where((n1 > 0) & (n2 > 0), dot / (n1 * n2), np.nan)
 
-            # Concatenate the new DataFrame with the original DataFrame and reindex
-            calc_frame = pd.concat([statistics, calc_frame])
-            
-        save_path, _ = QFileDialog.getSaveFileName(self, "Save Gait Parameters to File", '', '*.csv')
-        calc_frame.to_csv(save_path)
-    
-    def vectorized_angle(self, vertex: str, endpoint1: str, endpoint2: str, isForeHindLimbAngle=False):
-            '''
-            Wrapper function to neatly perform a vectorized angle operation on vertex, endpoint1, and endpoint2. Returns a numpy ndarray.
-            '''
-            vertexx = self.confirmed_landmarks[vertex] + '_x'
-            vertexy = self.confirmed_landmarks[vertex] + '_y'
-            endpoint1x = self.confirmed_landmarks[endpoint1] + '_x'
-            endpoint1y = self.confirmed_landmarks[endpoint1] + '_y'
-            endpoint2x = self.confirmed_landmarks[endpoint2] + '_x'
-            endpoint2y = self.confirmed_landmarks[endpoint2] + '_y'
-            if isForeHindLimbAngle:
-                ep2 = self.data[[endpoint2x, endpoint2y]].values
-                ep2[:,1] += 1
-            else:
-                ep2 = self.data[[endpoint2x, endpoint2y]].values
+        return np.degrees(np.arccos(np.clip(cos_theta, -1.0, 1.0)))
+
+    def _speed(self, keypoint: str) -> np.ndarray:
+        x, y = self._xy(keypoint)
+        return np.sqrt(np.gradient(x) ** 2 + np.gradient(y) ** 2)
 
 
-            return np.vectorize(angle, signature='(n),(n),(n)->()')(self.data[[vertexx, vertexy]].values,
-                                                                                self.data[[endpoint1x, endpoint1y]].values,
-                                                                                ep2)            
-
-    def vectorized_distance(self, column1: str, column2: str):
-            '''
-            Wrapper function to neatly perform a vectorized distance operation on column1 and column2. Returns a numpy ndarray.
-            '''
-            column1x = self.confirmed_landmarks[column1] + '_x'
-            column1y = self.confirmed_landmarks[column1] + '_y'
-            column2x = self.confirmed_landmarks[column2] + '_x'
-            column2y = self.confirmed_landmarks[column2] + '_y'
-
-            return np.vectorize(distance, signature='(n),(n)->()')(self.data[[column1x, column1y]].values, self.data[[column2x, column2y]].values)
-    
-    def speed(self, column: str):
-        '''
-        Obtain the speed (horizontal and vertical component) of a point on the body. Units are in pixels/frame.
-        '''
-        columnx = self.confirmed_landmarks[column] + '_x'
-        columny = self.confirmed_landmarks[column] + '_y'  
-
-        horizontal = np.gradient(self.data[columnx].to_numpy()) #since each frame is recorded, we do not need a delta-x step
-        vertical = np.gradient(self.data[columny].to_numpy())
-
-        return np.vectorize(np.linalg.norm, signature='(n)->()')(np.array([horizontal, vertical]).T) #use the pythagorean theorem on both components
-    
-    def stride_length_duty_factor(self, keypoint: str):
-        # Design parameters
-        filter_order = 8
-        cutoff_frequency = 0.05  # Half power frequency in MATLAB
-
-        # Calculate the normalized cutoff frequency for Python
-        nyquist_frequency = 0.5  # Nyquist frequency is 0.5 in normalized frequency
-        cutoff_frequency_python = cutoff_frequency / nyquist_frequency
-
-        # Design Butterworth lowpass filter coefficients
-        b, a = butter(filter_order, cutoff_frequency_python, btype='low', analog=False)
-
-        filtered_data = filtfilt(b, a, self.data[self.confirmed_landmarks[keypoint] + '_x'])
-
-        #take the gradient of the filtered data
-        hockx_gradient = np.gradient(filtered_data)
-        
-        #Peaks of gradient correspond to middle of stride
-        peaks, _ = find_peaks(np.abs(hockx_gradient), prominence=1, distance=25)
-
-        #Threshold between swing and stance is 0.25 the median peak gradient value
-        threshold = 0.25 * np.median(hockx_gradient[peaks])
-        
-        footstrikes = np.where((hockx_gradient[:-1] >= threshold) & (hockx_gradient[1:] < threshold))[0]
-
-        # Find locations where values rise from below threshold to above
-        toeoffs = np.where((hockx_gradient[:-1] < threshold) & (hockx_gradient[1:] >= threshold))[0]
-
-        # Check if any crossings are found — confirm each toe-off is sustained 10 frames later
-        ten_above = []
-        if toeoffs.size > 0:
-            for toeoff in toeoffs:
-                if toeoff + 10 < len(hockx_gradient) and hockx_gradient[toeoff + 10] > threshold:
-                    ten_above.append(toeoff + 10)
-        if ten_above:
-            toeoffs = np.array(ten_above)
-
-        strides = [footstrikes[:-1], footstrikes[1:]]
-
-        stride_durations = strides[1] - strides[0]
-
-        #remove an extra toeoff if one exists before a strike
-        if toeoffs[0] < footstrikes[0]:
-            toeoffs = toeoffs[1:]
-        
-        #calculate duty factor for each stride based on start and end of stride, and the toeoff inbetween
-        dutyfactor = np.zeros(len(strides[0]))
-        for j in range(len(strides[0])):
-            stridestart = strides[j][0]
-            strideend = strides[j][1]
-
-            strideToeOff = toeoffs[toeoffs > stridestart]
-
-            # Temporal
-            timestance = toeoffs[j] - stridestart
-            dutyfactor[j] = timestance / (strideend - stridestart)
-        return strides, stride_durations, dutyfactor
-        
-    
-#Testing script for widget
+# ── Standalone test ────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import sys
     app = QApplication(sys.argv)
-    items = ["Item 1", "Item 2", "Item 3", "Item 4", "Item 5"]
 
-    gui = ParameterInputDialog(items)
+    df = pd.DataFrame({
+        'poll_x': np.random.randn(100),  'poll_y': np.random.randn(100),
+        'withers_x': np.random.randn(100), 'withers_y': np.random.randn(100),
+        'hoof_x': np.random.randn(100),  'hoof_y': np.random.randn(100),
+    })
+    gui = ParameterInputDialog([], df)
     gui.show()
-
     sys.exit(app.exec_())

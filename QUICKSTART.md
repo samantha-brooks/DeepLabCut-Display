@@ -75,28 +75,22 @@ The two panels are synchronized: scrubbing the video slider moves the graph curs
 #### Landmark Mapping
 Match the anatomical labels on the left to your DLC keypoint names on the right (the dropdown lists every column in your data file). You only need to fill in the landmarks required for the parameters you plan to calculate.
 
-#### Choose Parameters
-Select any combination of:
+#### Distances
+Click **+ Add Distance** for each measurement you want. Each row has:
+- An optional label (e.g. "Neck Length")
+- Two keypoint dropdowns — pick the start and end point
 
-| Parameter | What it measures |
-|-----------|-----------------|
-| Head Length | Nostril → Poll distance each frame |
-| Neck Length | Poll → Withers distance each frame |
-| Right Hind Cannon Length | Hock → Hind Fetlock distance |
-| Right Fore Cannon Length | Knee → Fore Fetlock distance |
-| Right Hind Croup to Hoof Length | Croup → Hind Hoof distance |
-| Right Fore Withers to Hoof Length | Withers → Fore Hoof distance |
-| Hind Fetlock Angle | Fetlock joint angle (hind) |
-| Fore Fetlock Angle | Fetlock joint angle (fore) |
-| Back Angle | Withers–MidBack–Croup angle |
-| Hind Limb Swing Angle | Hind limb angle from vertical |
-| Fore Limb Swing Angle | Fore limb angle from vertical |
-| Speed | Withers speed in pixels/frame |
-| Stride Duration | Frames between successive footstrikes |
-| Duty Factor | Fraction of stride spent in stance |
+The tool calculates the Euclidean distance between the two keypoints every frame.
 
-#### Stride / Duty Factor Keypoint *(new in 2.0)*
-When **Stride Duration** or **Duty Factor** is selected, a dropdown lets you choose which keypoint to use for footstrike detection. A distal limb point — **hoof, fetlock, or hock** — works best. The algorithm filters the x-trajectory of that keypoint and detects footstrike events automatically.
+#### Angles
+Click **+ Add Angle** for each joint or segment angle you want. Each row has:
+- An optional label (e.g. "Fetlock Angle")
+- Three keypoint dropdowns — **Vertex** (the joint), **Point 1**, **Point 2**
+
+Angles are the interior angle (0–180°) at the vertex between the two rays. This is rotation-invariant, so it works regardless of which direction the animal is travelling.
+
+#### Speed
+Check **Include speed** and pick a keypoint (typically Withers). Reports the magnitude of frame-to-frame displacement in pixels/frame.
 
 #### Summary Statistics
 Check **Include Summary Statistics** to append min, max, mean, and standard deviation rows to the output.
@@ -110,8 +104,6 @@ Check **Include Summary Statistics** to append min, max, mean, and standard devi
 ## Tips for Best Results
 
 - **Match video and data carefully.** The tool assumes frame numbers align between the two files. If your DLC output was trimmed, trim the video to match.
-- **Footstrike detection works best on a distal landmark** that has a clear back-and-forth motion during each stride — hoof, fetlock, or hock are all good choices depending on your model.
-- **Landmark mapping is flexible** — you only need to assign the landmarks relevant to the parameters you selected. Leave others as "Unselected."
 - **Units are in pixels.** Speed and distances are relative to your video resolution. To convert to real-world units, divide by a pixels-per-meter calibration factor measured from a reference object in frame.
 
 ---
@@ -122,7 +114,6 @@ Check **Include Summary Statistics** to append min, max, mean, and standard devi
 |---------|-----|
 | Video won't load | Ensure the video codec is supported (H.264 `.mp4` works best). |
 | No data columns appear | Check that your file is `.xlsx` or `.csv` with DLC-format column headers. |
-| Stride detection finds too many / too few strides | Try a different keypoint (e.g. switch from hock to hoof). |
 | App closes immediately on launch | Check `app.log` in the same folder as the `.exe` for error details. |
 
 ---
