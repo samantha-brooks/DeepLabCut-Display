@@ -250,7 +250,9 @@ class ParameterInputDialog(QDialog):
     # ── Vectorized helpers ─────────────────────────────────────────────────────
 
     def _xy(self, keypoint: str):
-        return self.data[keypoint + '_x'].to_numpy(), self.data[keypoint + '_y'].to_numpy()
+        x = pd.to_numeric(self.data[keypoint + '_x'], errors='coerce').to_numpy()
+        y = pd.to_numeric(self.data[keypoint + '_y'], errors='coerce').to_numpy()
+        return x, y
 
     def _vectorized_distance(self, kp1: str, kp2: str) -> np.ndarray:
         x1, y1 = self._xy(kp1)

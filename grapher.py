@@ -170,7 +170,7 @@ class DataDisplay(qtw.QWidget):
             y_data = np.ma.masked_where(likelihood_data < self.threshold, y_data)
 
             x_data = np.ma.filled(x_data, np.nan)
-            y_data = np.ma.filled(x_data, np.nan)
+            y_data = np.ma.filled(y_data, np.nan)
 
             columns.append(body_part+"_x")
             columns.append(body_part+"_y")
@@ -314,13 +314,9 @@ class DataDisplay(qtw.QWidget):
 
         if items:
             dialog = gait_parameters.ParameterInputDialog(items, self.data_frame)
-            if dialog.exec_() == qtw.QDialog.Accepted:
-                print("Landmarks:", dialog.confirmed_landmarks)
-                print("Gait Parameters:", dialog.queried_gait_parameters)
-                print("Summary Statistics:", dialog.summ_stats)
-
+            dialog.exec_()
         else:
-            qtw.QMessageBox.warning(self, "No landmarks are available! Try loading a data file.")
+            qtw.QMessageBox.warning(self, "No Data Loaded", "No landmarks are available! Try loading a data file.")
             return
         
     #========VIDEO FUNCTIONALITY=========
