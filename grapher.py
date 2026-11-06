@@ -105,7 +105,10 @@ class DataDisplay(qtw.QWidget):
             try:
                 #load data into pandas dataframe
                 if filename.endswith(".csv"):
-                    self.data_frame = pd.read_csv(filename)
+                    try:
+                        self.data_frame = pd.read_csv(filename, encoding='utf-8-sig')
+                    except UnicodeDecodeError:
+                        self.data_frame = pd.read_csv(filename, encoding='latin-1')
                 elif filename.endswith(".xlsx"):
                     self.data_frame = pd.read_excel(filename)
                 else:
