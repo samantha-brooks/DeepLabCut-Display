@@ -25,7 +25,7 @@ Welcome to **DeepLabCut-Display v1.1**, a companion tool for visualizing and ana
 If you have Python (3.8+) installed:
 
 ```
-git clone https://github.com/jakeshirey/DeepLabCut-Display.git
+git clone https://github.com/samantha-brooks/DeepLabCut-Display.git
 cd DeepLabCut-Display
 python -m venv virt
 virt\Scripts\activate.bat        # Windows
@@ -70,10 +70,7 @@ The two panels are synchronized: scrubbing the video slider moves the graph curs
 ### 4. Calculate Gait Parameters (Optional)
 
 - Click **Calculate Gait Parameters**.
-- A dialog will open with two sections:
-
-#### Landmark Mapping
-Match the anatomical labels on the left to your DLC keypoint names on the right (the dropdown lists every column in your data file). You only need to fill in the landmarks required for the parameters you plan to calculate.
+- A dialog will open. Keypoints are automatically read from your loaded data file — no manual mapping needed.
 
 #### Distances
 Click **+ Add Distance** for each measurement you want. Each row has:
@@ -95,9 +92,7 @@ Check **Include speed** and pick a keypoint (typically Withers). Reports the mag
 #### Summary Statistics
 Check **Include Summary Statistics** to append min, max, mean, and standard deviation rows to the output.
 
-- Click **Calculate** and choose where to save:
-  - A **stride CSV** (one row per stride, with start frame, end frame, stride length, duty factor)
-  - A **gait parameters CSV** (one row per frame for all other metrics)
+- Click **Calculate** and choose where to save the output CSV (one row per frame for all selected metrics).
 
 ---
 
@@ -118,9 +113,16 @@ Check **Include Summary Statistics** to append min, max, mean, and standard devi
 
 ---
 
-## Packaging for a Friend (Sending a Beta Build)
+## Sharing a Build
 
-See the section below — your collaborator can send you an `.exe` built with PyInstaller. No Python needed on the receiving end.
+To send the tool to a collaborator without requiring them to install Python, build a standalone executable from the source directory:
+
+```
+pip install pyinstaller
+pyinstaller --onefile --windowed --icon=horse.ico mainGUI.py
+```
+
+This produces `dist\DeepLabCut-Display.exe`. Zip it together with this `QUICKSTART.md` and send it — your collaborator just double-clicks to run.
 
 ---
 
